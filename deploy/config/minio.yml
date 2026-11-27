@@ -1,0 +1,20 @@
+### OpenIM 容器化示例配置（由 config/minio.yml 复制后按 docker 网络调整）
+### accessKeyID / secretAccessKey 必须与 compose 的 MINIO_ROOT_USER / MINIO_ROOT_PASSWORD 一致。
+### internalAddress：容器内部访问地址，用服务名 minio:9000。
+### externalAddress：客户端（浏览器/小程序）下载文件用的地址，必须是外部可访问的地址。
+###   本机测试用 http://127.0.0.1:10005；正式环境改成 http://<宿主IP或域名>:10005。
+### bucket 若不存在会自动创建，也可手工执行 mc mb 预建。
+# Name of the bucket in MinIO
+bucket: openim
+# Access key ID for MinIO authentication
+accessKeyID: CHANGE_ME_MINIO_ACCESS_KEY
+# Secret access key for MinIO authentication
+secretAccessKey: CHANGE_ME_MINIO_SECRET_KEY
+# Session token for MinIO authentication (optional)
+sessionToken:
+# Internal address of the MinIO server
+internalAddress: minio:9000
+# External address of the MinIO server, accessible from outside. Supports both HTTP and HTTPS using a domain name
+externalAddress: http://127.0.0.1:10005
+# Flag to enable or disable public read access to the bucket
+publicRead: false

@@ -1,6 +1,6 @@
-address: [localhost:16379]
+address: [172.16.3.194:6379]
 username:
-password: openIM123
+password: ""
 # redis Mode, including "standalone","cluster","sentinel"
 redisMode: "standalone"
 db: 0

@@ -1,5 +1,9 @@
-url: http://127.0.0.1:10006/callbackExample
+url: http://127.0.0.1:58088/app-api/openim/webhook
+# Set this to the same value as OPENIM_WEBHOOK_AUTHORIZATION in medical-openim-server.
+# Example: Bearer <shared-secret>. Never commit a real secret.
+authorization: ""
 beforeSendSingleMsg:
+  # Enable only after authorization is configured on both services.
   enable: false
   timeout: 5
   failedContinue: true
@@ -22,6 +26,7 @@ afterSendSingleMsg:
   # See beforeSendSingleMsg comment.
   deniedTypes: []
 beforeSendGroupMsg:
+  # Enable only after authorization is configured on both services.
   enable: false
   timeout: 5
   failedContinue: true

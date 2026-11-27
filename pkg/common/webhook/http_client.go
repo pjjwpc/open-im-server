@@ -17,6 +17,7 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 
@@ -31,10 +32,18 @@ import (
 )
 
 type Client struct {
-	client *httputil.HTTPClient
-	url    string
-	queue  *memamq.MemoryQueue
+	client        *httputil.HTTPClient
+	url           string
+	authorization string
+	queue         *memamq.MemoryQueue
 }
+
+type callbackRejectedError struct {
+	err error
+}
+
+func (e *callbackRejectedError) Error() string { return e.err.Error() }
+func (e *callbackRejectedError) Unwrap() error { return e.err }
 
 const (
 	webhookWorkerCount = 2
@@ -43,30 +52,36 @@ const (
 	Key = "key"
 )
 
-func NewWebhookClient(url string, options ...*memamq.MemoryQueue) *Client {
-	var queue *memamq.MemoryQueue
-	if len(options) > 0 && options[0] != nil {
-		queue = options[0]
-	} else {
-		queue = memamq.NewMemoryQueue(webhookWorkerCount, webhookBufferSize)
+func NewWebhookClient(url string, authorization ...string) *Client {
+	queue := memamq.NewMemoryQueue(webhookWorkerCount, webhookBufferSize)
+	var auth string
+	if len(authorization) > 0 {
+		auth = authorization[0]
 	}
 
 	http.DefaultTransport.(*http.Transport).MaxConnsPerHost = 100 // Enhance the default number of max connections per host
 
 	return &Client{
-		client: httputil.NewHTTPClient(httputil.NewClientConfig()),
-		url:    url,
-		queue:  queue,
+		client:        httputil.NewHTTPClient(httputil.NewClientConfig()),
+		url:           url,
+		authorization: auth,
+		queue:         queue,
 	}
 }
 
 func (c *Client) SyncPost(ctx context.Context, command string, req callbackstruct.CallbackReq, resp callbackstruct.CallbackResp, before *config.BeforeConfig) error {
-	return c.post(ctx, command, req, resp, before.Timeout)
+	err := c.post(ctx, command, req, resp, before.Timeout, false)
+	var rejected *callbackRejectedError
+	if err != nil && before.FailedContinue && !errors.As(err, &rejected) {
+		log.ZWarn(ctx, "webhook transport failed; continuing", err, "command", command)
+		return nil
+	}
+	return err
 }
 
 func (c *Client) AsyncPost(ctx context.Context, command string, req callbackstruct.CallbackReq, resp callbackstruct.CallbackResp, after *config.AfterConfig) {
 	if after.Enable {
-		c.queue.Push(func() { c.post(ctx, command, req, resp, after.Timeout) })
+		c.queue.Push(func() { _ = c.post(ctx, command, req, resp, after.Timeout, true) })
 	}
 }
 
@@ -76,20 +91,24 @@ func (c *Client) AsyncPostWithQuery(ctx context.Context, command string, req cal
 	}
 }
 
-func (c *Client) post(ctx context.Context, command string, input interface{}, output callbackstruct.CallbackResp, timeout int) error {
+func (c *Client) post(ctx context.Context, command string, input interface{}, output callbackstruct.CallbackResp, timeout int, ignoreCallbackError bool) error {
 	ctx = mcontext.WithMustInfoCtx([]string{mcontext.GetOperationID(ctx), mcontext.GetOpUserID(ctx), mcontext.GetOpUserPlatform(ctx), mcontext.GetConnID(ctx)})
 	fullURL := c.url + "/" + command
 	log.ZInfo(ctx, "webhook", "url", fullURL, "input", input, "config", timeout)
 	operationID, _ := ctx.Value(constant.OperationID).(string)
-	b, err := c.client.Post(ctx, fullURL, map[string]string{constant.OperationID: operationID}, input, timeout)
+	headers := map[string]string{constant.OperationID: operationID}
+	if c.authorization != "" {
+		headers["Authorization"] = c.authorization
+	}
+	b, err := c.client.Post(ctx, fullURL, headers, input, timeout)
 	if err != nil {
 		return servererrs.ErrNetwork.WrapMsg(err.Error(), "post url", fullURL)
 	}
 	if err = json.Unmarshal(b, output); err != nil {
 		return servererrs.ErrData.WithDetail(err.Error() + " response format error")
 	}
-	if err := output.Parse(); err != nil {
-		return err
+	if err := output.Parse(); err != nil && !ignoreCallbackError {
+		return &callbackRejectedError{err: err}
 	}
 	log.ZInfo(ctx, "webhook success", "url", fullURL, "input", input, "response", string(b))
 	return nil
@@ -117,7 +136,11 @@ func (c *Client) postWithQuery(ctx context.Context, command string, input interf
 	fullURL = parsedURL.String()
 	log.ZInfo(ctx, "webhook", "url", fullURL, "input", input, "config", timeout)
 
-	b, err := c.client.Post(ctx, fullURL, map[string]string{constant.OperationID: operationID}, input, timeout)
+	headers := map[string]string{constant.OperationID: operationID}
+	if c.authorization != "" {
+		headers["Authorization"] = c.authorization
+	}
+	b, err := c.client.Post(ctx, fullURL, headers, input, timeout)
 	if err != nil {
 		return servererrs.ErrNetwork.WrapMsg(err.Error(), "post url", fullURL)
 	}

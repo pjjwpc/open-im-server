@@ -140,7 +140,7 @@ func Start(ctx context.Context, config *Config, client discovery.SvcDiscoveryReg
 		ConversationLocalCache: rpccache.NewConversationLocalCache(conversationClient, &config.LocalCacheConfig, rdb),
 		FriendLocalCache:       rpccache.NewFriendLocalCache(rpcli.NewRelationClient(friendConn), &config.LocalCacheConfig, rdb),
 		config:                 config,
-		webhookClient:          webhook.NewWebhookClient(config.WebhooksConfig.URL),
+		webhookClient:          webhook.NewWebhookClient(config.WebhooksConfig.URL, config.WebhooksConfig.Authorization),
 		conversationClient:     conversationClient,
 		lock:                   redis.NewLock(rdb),
 		StreamMsgDatabase:      controller.NewStreamMsgDatabase(redis.NewStreamMsg(rdb)),

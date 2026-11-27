@@ -1,4 +1,4 @@
-secret: openIM123
+secret: CHANGE_ME_OPENIM_SECRET
 
 # imAdminUser: Configuration for instant messaging system administrators
 imAdminUser:

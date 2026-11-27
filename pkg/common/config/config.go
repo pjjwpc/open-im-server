@@ -307,11 +307,11 @@ type Conversation struct {
 }
 
 type Friend struct {
-	RPC             RPC            `yaml:"rpc"`
-	Prometheus      Prometheus     `yaml:"prometheus"`
-	AutoAcceptFriend bool          `yaml:"autoAcceptFriend"`
-	RateLimiter     RateLimiter    `yaml:"rateLimiter"`
-	CircuitBreaker  CircuitBreaker `yaml:"circuitBreaker"`
+	RPC              RPC            `yaml:"rpc"`
+	Prometheus       Prometheus     `yaml:"prometheus"`
+	AutoAcceptFriend bool           `yaml:"autoAcceptFriend"`
+	RateLimiter      RateLimiter    `yaml:"rateLimiter"`
+	CircuitBreaker   CircuitBreaker `yaml:"circuitBreaker"`
 }
 
 type Group struct {
@@ -476,6 +476,7 @@ func (r *RpcService) GetServiceNames() []string {
 // FullConfig stores all configurations for before and after events
 type Webhooks struct {
 	URL                                 string       `yaml:"url"`
+	Authorization                       string       `yaml:"authorization"`
 	BeforeSendSingleMsg                 BeforeConfig `yaml:"beforeSendSingleMsg"`
 	BeforeUpdateUserInfoEx              BeforeConfig `yaml:"beforeUpdateUserInfoEx"`
 	AfterUpdateUserInfoEx               AfterConfig  `yaml:"afterUpdateUserInfoEx"`

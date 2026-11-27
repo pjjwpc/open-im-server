@@ -37,8 +37,8 @@ import (
 	"github.com/openimsdk/protocol/relation"
 	"github.com/openimsdk/protocol/sdkws"
 	"github.com/openimsdk/tools/discovery"
-	"github.com/openimsdk/tools/mcontext"
 	"github.com/openimsdk/tools/errs"
+	"github.com/openimsdk/tools/mcontext"
 	"github.com/openimsdk/tools/utils/datautil"
 	"google.golang.org/grpc"
 )
@@ -127,7 +127,7 @@ func Start(ctx context.Context, config *Config, client discovery.SvcDiscoveryReg
 		notificationSender: notificationSender,
 		RegisterCenter:     client,
 		config:             config,
-		webhookClient:      webhook.NewWebhookClient(config.WebhooksConfig.URL),
+		webhookClient:      webhook.NewWebhookClient(config.WebhooksConfig.URL, config.WebhooksConfig.Authorization),
 		queue:              memamq.NewMemoryQueue(16, 1024*1024),
 		userClient:         userClient,
 	})

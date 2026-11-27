@@ -1,0 +1,24 @@
+### OpenIM 容器化示例配置（由 config/discovery.yml 复制后按 docker 网络调整）
+### 本值与 docker-compose.yaml 中的 etcd 服务名一致；OpenIM 与 Chat 必须连接同一个 etcd。
+enable: etcd
+etcd:
+  rootDirectory: openim
+  address: [etcd:2379]
+  ## Attention: If you set auth in etcd
+  ## you must also update the username and password in Chat project.
+  username:
+  password:
+
+kubernetes:
+  namespace: default
+
+rpcService:
+  user: user-rpc-service
+  friend: friend-rpc-service
+  msg: msg-rpc-service
+  push: push-rpc-service
+  messageGateway: messagegateway-rpc-service
+  group: group-rpc-service
+  auth: auth-rpc-service
+  conversation: conversation-rpc-service
+  third: third-rpc-service

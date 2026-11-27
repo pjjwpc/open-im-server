@@ -1,0 +1,365 @@
+# OpenIM Server 容器编排（基础设施 + 12 个 OpenIM 服务）
+#
+# 用法：
+#   cd deploy
+#   cp .env.example .env      # 按需修改镜像 tag / 对外地址
+#   docker compose up -d
+#   docker compose ps
+#   docker compose logs -f openim-api
+#
+# 说明：
+#   1. 所有 OpenIM 服务共用同一个镜像 openim-server，靠环境变量 BINARY 区分启动哪个二进制。
+#   2. RPC 类服务（rpc-*、push、msgtransfer、msggateway 的 rpc 端口）使用 autoSetPorts，
+#      端口由程序自己挑空闲端口并注册到 etcd，因此不需要在 compose 里映射。
+#      只有对客户端暴露的 openim-api(10002) 与 msggateway(10001/WebSocket) 需要 ports。
+#   3. 配置目录 ./config 以只读方式挂载到容器 /app/config；改完配置重启对应容器即可生效。
+#   4. 数据目录 ./data 保存 MongoDB/Redis/etcd/Kafka/MinIO 的数据与 OpenIM 日志。
+#   5. Chat 服务通过外部网络 openim 接入本编排，所以这里网络固定命名为 openim。
+
+name: openim
+
+networks:
+  openim:
+    name: openim
+    driver: bridge
+
+# 所有 OpenIM 服务共用的定义
+x-openim-common: &openim-common
+  image: ${OPENIM_SERVER_IMAGE:-harbor.ktyy.com/medical/openim-server:latest}
+  restart: always
+  networks:
+    - openim
+  volumes:
+    # 配置文件（只读）
+    - ./config:/app/config:ro
+    # 服务日志
+    - ./data/logs:/app/logs
+  environment:
+    TZ: Asia/Shanghai
+    CONFIG_DIR: /app/config
+    LOG_DIR: /app/logs
+    POD_INDEX: "0"
+  # 与 config/start-config.yml 的 maxFileDescriptors 保持一致
+  ulimits:
+    nofile:
+      soft: 10000
+      hard: 10000
+  logging:
+    driver: json-file
+    options:
+      max-size: "100m"
+      max-file: "3"
+
+services:
+  # ------------------------------------------------------------------
+  # 基础设施：MongoDB / Redis / etcd / Kafka / MinIO
+  # 生产环境建议换成外部独立集群，并把 config/*.yml 里的地址改成外部地址
+  # ------------------------------------------------------------------
+
+  mongodb:
+    image: ${MONGO_IMAGE:-mongo:7.0}
+    container_name: openim-mongodb
+    restart: always
+    networks:
+      - openim
+    # 宿主端口用 37017，避免和宿主机已有的 MongoDB(27017) 冲突
+    ports:
+      - "${MONGO_HOST_PORT:-37017}:27017"
+    volumes:
+      - ./data/mongodb/db:/data/db
+      - ./data/mongodb/logs:/data/logs
+      - ./data/mongodb/conf:/etc/mongo
+    environment:
+      TZ: Asia/Shanghai
+      # 缓存大小（GB），按机器内存调整
+      wiredTigerCacheSizeGB: "1"
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: CHANGE_ME_MONGODB_ROOT_PASSWORD
+      MONGO_INITDB_DATABASE: openim_v3
+      MONGO_OPENIM_USERNAME: openIM
+      MONGO_OPENIM_PASSWORD: CHANGE_ME_MONGODB_PASSWORD
+    # 先启动 mongod，再创建业务账号（密码需替换占位符，authSource=openim_v3），最后前台保活
+    command: >
+      bash -c '
+      docker-entrypoint.sh mongod --wiredTigerCacheSizeGB $$wiredTigerCacheSizeGB --auth &
+      until mongosh -u $$MONGO_INITDB_ROOT_USERNAME -p $$MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin --eval "db.runCommand({ ping: 1 })" &>/dev/null; do
+        echo "Waiting for MongoDB to start...";
+        sleep 1;
+      done &&
+      mongosh -u $$MONGO_INITDB_ROOT_USERNAME -p $$MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin --eval "
+      db = db.getSiblingDB(\"$$MONGO_INITDB_DATABASE\");
+      if (!db.getUser(\"$$MONGO_OPENIM_USERNAME\")) {
+        db.createUser({
+          user: \"$$MONGO_OPENIM_USERNAME\",
+          pwd: \"$$MONGO_OPENIM_PASSWORD\",
+          roles: [{role: \"readWrite\", db: \"$$MONGO_INITDB_DATABASE\"}]
+        });
+        print(\"OpenIM user created in $$MONGO_INITDB_DATABASE\");
+      } else {
+        print(\"OpenIM user already exists in $$MONGO_INITDB_DATABASE\");
+      }
+      " &&
+      tail -f /dev/null
+      '
+
+  redis:
+    image: ${REDIS_IMAGE:-redis:7.0.0}
+    container_name: openim-redis
+    restart: always
+    networks:
+      - openim
+    ports:
+      - "${REDIS_HOST_PORT:-16379}:6379"
+    volumes:
+      - ./data/redis:/data
+    environment:
+      TZ: Asia/Shanghai
+    sysctls:
+      net.core.somaxconn: 1024
+    # 密码必须与 config/redis.yml 里的 password 一致
+    command: >
+      redis-server
+      --requirepass CHANGE_ME_REDIS_PASSWORD
+      --appendonly yes
+      --aof-use-rdb-preamble yes
+      --save ""
+
+  etcd:
+    image: ${ETCD_IMAGE:-bitnamilegacy/etcd:3.5.21}
+    container_name: openim-etcd
+    restart: always
+    user: root
+    networks:
+      - openim
+    ports:
+      - "${ETCD_HOST_PORT:-12379}:2379"
+      - "${ETCD_PEER_HOST_PORT:-12380}:2380"
+    environment:
+      TZ: Asia/Shanghai
+      ETCD_NAME: s1
+      ETCD_DATA_DIR: /etcd-data
+      # 单机演示不做 etcd 认证；生产环境请开启并同步改 config/discovery.yml
+      ALLOW_NONE_AUTHENTICATION: "yes"
+      ETCD_LISTEN_CLIENT_URLS: http://0.0.0.0:2379
+      ETCD_ADVERTISE_CLIENT_URLS: http://0.0.0.0:2379
+      ETCD_LISTEN_PEER_URLS: http://0.0.0.0:2380
+      ETCD_INITIAL_ADVERTISE_PEER_URLS: http://0.0.0.0:2380
+      ETCD_INITIAL_CLUSTER: s1=http://0.0.0.0:2380
+      ETCD_INITIAL_CLUSTER_TOKEN: tkn
+      ETCD_INITIAL_CLUSTER_STATE: new
+    volumes:
+      - ./data/etcd:/etcd-data
+
+  kafka:
+    image: ${KAFKA_IMAGE:-bitnamilegacy/kafka:3.5.1}
+    container_name: openim-kafka
+    restart: always
+    user: root
+    networks:
+      - openim
+    # 19094 是给宿主机/外部调试用的 EXTERNAL 监听器端口
+    ports:
+      - "${KAFKA_HOST_PORT:-19094}:9094"
+    volumes:
+      - ./data/kafka:/bitnami/kafka
+    environment:
+      TZ: Asia/Shanghai
+      KAFKA_CFG_NODE_ID: "0"
+      # KRaft 单节点同时承担 controller 和 broker
+      KAFKA_CFG_PROCESS_ROLES: controller,broker
+      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: 0@kafka:9093
+      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_NUM_PARTITIONS: "8"
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_CFG_LISTENERS: "INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094"
+      # 容器内部一律走 INTERNAL://kafka:9092 —— 与 config/kafka.yml 的 address 对应
+      KAFKA_CFG_ADVERTISED_LISTENERS: "INTERNAL://kafka:9092,EXTERNAL://localhost:19094"
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT,INTERNAL:PLAINTEXT"
+      KAFKA_CFG_INTER_BROKER_LISTENER_NAME: INTERNAL
+
+  minio:
+    image: ${MINIO_IMAGE:-bitnamilegacy/minio:2024.1.13}
+    container_name: openim-minio
+    restart: always
+    user: root
+    networks:
+      - openim
+    ports:
+      # 9000 是 S3 API（客户端下载文件走这里），9090 是控制台
+      - "${MINIO_HOST_PORT:-10005}:9000"
+      - "${MINIO_CONSOLE_HOST_PORT:-19090}:9090"
+    volumes:
+      - ./data/minio/data:/data
+      - ./data/minio/config:/root/.minio
+    environment:
+      TZ: Asia/Shanghai
+      MINIO_ROOT_USER: CHANGE_ME_MINIO_ACCESS_KEY
+      MINIO_ROOT_PASSWORD: CHANGE_ME_MINIO_SECRET_KEY
+    command: minio server /data --console-address ':9090'
+
+  # ------------------------------------------------------------------
+  # OpenIM 服务本体：同一个镜像 + 不同 BINARY
+  # 默认每个服务 1 个副本；RPC 类服务端口自动分配，可直接 scale：
+  #   docker compose up -d --scale openim-push=4
+  # ------------------------------------------------------------------
+
+  openim-api:
+    <<: *openim-common
+    container_name: openim-api
+    environment:
+      TZ: Asia/Shanghai
+      CONFIG_DIR: /app/config
+      LOG_DIR: /app/logs
+      POD_INDEX: "0"
+      BINARY: openim-api
+    # HTTP API：客户端与 Chat 都调用这里
+    ports:
+      - "${OPENIM_API_PORT:-10002}:10002"
+    depends_on:
+      - mongodb
+      - redis
+      - etcd
+      - kafka
+
+  openim-msggateway:
+    <<: *openim-common
+    container_name: openim-msggateway
+    environment:
+      TZ: Asia/Shanghai
+      CONFIG_DIR: /app/config
+      LOG_DIR: /app/logs
+      POD_INDEX: "0"
+      BINARY: openim-msggateway
+    # WebSocket 长连接端口，客户端直连
+    ports:
+      - "${OPENIM_WS_PORT:-10001}:10001"
+    depends_on:
+      - mongodb
+      - redis
+      - etcd
+      - kafka
+
+  openim-msgtransfer:
+    <<: *openim-common
+    container_name: openim-msgtransfer
+    environment:
+      TZ: Asia/Shanghai
+      CONFIG_DIR: /app/config
+      LOG_DIR: /app/logs
+      POD_INDEX: "0"
+      BINARY: openim-msgtransfer
+    depends_on:
+      - mongodb
+      - redis
+      - etcd
+      - kafka
+
+  openim-push:
+    <<: *openim-common
+    container_name: openim-push
+    environment:
+      TZ: Asia/Shanghai
+      CONFIG_DIR: /app/config
+      LOG_DIR: /app/logs
+      POD_INDEX: "0"
+      BINARY: openim-push
+    depends_on:
+      - mongodb
+      - redis
+      - etcd
+      - kafka
+
+  openim-crontask:
+    <<: *openim-common
+    container_name: openim-crontask
+    environment:
+      TZ: Asia/Shanghai
+      CONFIG_DIR: /app/config
+      LOG_DIR: /app/logs
+      POD_INDEX: "0"
+      BINARY: openim-crontask
+    depends_on:
+      - mongodb
+      - redis
+      - etcd
+
+  openim-rpc-user:
+    <<: *openim-common
+    container_name: openim-rpc-user
+    environment:
+      TZ: Asia/Shanghai
+      CONFIG_DIR: /app/config
+      LOG_DIR: /app/logs
+      POD_INDEX: "0"
+      BINARY: openim-rpc-user
+    depends_on: &rpc-dependencies
+      - mongodb
+      - redis
+      - etcd
+      - kafka
+
+  openim-rpc-auth:
+    <<: *openim-common
+    container_name: openim-rpc-auth
+    environment:
+      TZ: Asia/Shanghai
+      CONFIG_DIR: /app/config
+      LOG_DIR: /app/logs
+      POD_INDEX: "0"
+      BINARY: openim-rpc-auth
+    depends_on: *rpc-dependencies
+
+  openim-rpc-conversation:
+    <<: *openim-common
+    container_name: openim-rpc-conversation
+    environment:
+      TZ: Asia/Shanghai
+      CONFIG_DIR: /app/config
+      LOG_DIR: /app/logs
+      POD_INDEX: "0"
+      BINARY: openim-rpc-conversation
+    depends_on: *rpc-dependencies
+
+  openim-rpc-friend:
+    <<: *openim-common
+    container_name: openim-rpc-friend
+    environment:
+      TZ: Asia/Shanghai
+      CONFIG_DIR: /app/config
+      LOG_DIR: /app/logs
+      POD_INDEX: "0"
+      BINARY: openim-rpc-friend
+    depends_on: *rpc-dependencies
+
+  openim-rpc-group:
+    <<: *openim-common
+    container_name: openim-rpc-group
+    environment:
+      TZ: Asia/Shanghai
+      CONFIG_DIR: /app/config
+      LOG_DIR: /app/logs
+      POD_INDEX: "0"
+      BINARY: openim-rpc-group
+    depends_on: *rpc-dependencies
+
+  openim-rpc-msg:
+    <<: *openim-common
+    container_name: openim-rpc-msg
+    environment:
+      TZ: Asia/Shanghai
+      CONFIG_DIR: /app/config
+      LOG_DIR: /app/logs
+      POD_INDEX: "0"
+      BINARY: openim-rpc-msg
+    depends_on: *rpc-dependencies
+
+  openim-rpc-third:
+    <<: *openim-common
+    container_name: openim-rpc-third
+    environment:
+      TZ: Asia/Shanghai
+      CONFIG_DIR: /app/config
+      LOG_DIR: /app/logs
+      POD_INDEX: "0"
+      BINARY: openim-rpc-third
+    depends_on: *rpc-dependencies

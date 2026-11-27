@@ -1,0 +1,16 @@
+### OpenIM 容器化示例配置（由 config/redis.yml 复制后按 docker 网络调整）
+### redis:6379 为 compose 中的 Redis 服务名；密码必须与 compose 的 --requirepass 一致。
+address: [redis:6379]
+username:
+password: "CHANGE_ME_REDIS_PASSWORD"
+# redis Mode, including "standalone","cluster","sentinel"
+redisMode: "standalone"
+db: 0
+maxRetry: 10
+poolSize: 100
+# Sentinel configuration (only used when redisMode is "sentinel")
+sentinelMode:
+  masterName: "redis-master"
+  sentinelsAddrs: ["127.0.0.1:26379", "127.0.0.1:26380", "127.0.0.1:26381"]
+  routeByLatency: true
+  routeRandomly: true
